@@ -78,6 +78,8 @@
   .sfx-grid .btn kbd{font:11px/1 var(--mono,monospace);color:var(--muted)}
   .sfx-grid .btn.hit{background:var(--live-soft);border-color:var(--live)}
   @media (max-width:420px){.sfx-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  .bd-row{display:flex;align-items:center;gap:12px}
+  .bd-thumb{width:96px;aspect-ratio:16/9;border-radius:8px;background:var(--surface-2,#1b2113) center/cover no-repeat;border:1px solid var(--line,#2a3320);flex:none;display:grid;place-items:center;font-size:12px;color:var(--muted)}
   .vol-card{display:flex;align-items:center;gap:12px;padding:12px 16px}
   .vol-card #songMute{font-size:18px;width:44px;justify-content:center}
   .vol-card #songMute.muted{background:var(--live-soft);border-color:var(--live)}
@@ -243,7 +245,11 @@
         <form class="inline-form" id="fillerForm"><input type="text" id="fillerUrl" placeholder="Link YouTube di un video, mix o playlist" aria-label="Link della musica d'attesa"><button class="btn sm" type="submit">Salva</button></form>
         <div class="switch"><span><b>Automatica</b><br><span style="font-size:13px;color:var(--muted)">Parte e si ferma da sola tra una canzone e l'altra</span></span><button class="toggle" id="fillerOn" role="switch" aria-checked="true" aria-label="Musica d'attesa automatica" type="button"></button></div>
         <div class="field"><label for="fillerVol">Volume <span class="mono" id="fillerVolTxt"></span></label><input type="range" id="fillerVol" min="0" max="100" step="5"></div>
-        <div class="field"><label for="fillerVis">Video sullo schermo <span class="mono" id="fillerVisTxt"></span></label><input type="range" id="fillerVis" min="0" max="90" step="5"><span style="font-size:12px;color:var(--muted)">Quanto si vede il video dietro la grafica. A 0 resta solo l'audio.</span></div>
+        <div class="field"><label for="fillerVis"><span id="fillerVisLbl">Video sullo schermo</span> <span class="mono" id="fillerVisTxt"></span></label><input type="range" id="fillerVis" min="0" max="90" step="5"><span style="font-size:12px;color:var(--muted)" id="fillerVisHelp">Quanto si vede il video dietro la grafica. A 0 resta solo l'audio.</span></div>
+        <div class="field"><span class="label">Immagine di sfondo</span>
+          <div class="bd-row"><span class="bd-thumb" id="bdThumb">nessuna</span>
+            <div class="row"><label class="btn sm" for="bdFile">Carica immagine</label><input type="file" id="bdFile" accept="image/*" hidden><button class="btn sm" id="bdClear" type="button" hidden>Togli</button></div></div>
+          <span style="font-size:12px;color:var(--muted)">Se carichi un'immagine, sullo schermo si vede lei al posto del video: la musica d'attesa continua a suonare. Vale solo per questa serata.</span></div>
         <div class="row"><button class="btn sm" id="fillerSkip" type="button">Salta brano</button><button class="btn sm" id="fillerPause" type="button">Ferma ora</button></div>
       </section>
 
@@ -437,6 +443,11 @@
     const fl = S.settings.filler || {};
     $("#fillerOn").setAttribute("aria-checked", String(fl.enabled !== false));
     sync("#fillerUrl", fl.url); sync("#fillerVol", fl.volume ?? 60); $("#fillerVolTxt").textContent = (fl.volume ?? 60) + "%";
+    const bd = S.backdrop;
+    $("#bdThumb").style.backgroundImage = bd ? `url('${bd}')` : ""; $("#bdThumb").textContent = bd ? "" : "nessuna";
+    $("#bdClear").hidden = !bd;
+    $("#fillerVisLbl").textContent = bd ? "Immagine sullo schermo" : "Video sullo schermo";
+    $("#fillerVisHelp").textContent = bd ? "Quanto si vede l'immagine dietro la grafica. A 0 resta solo l'audio." : "Quanto si vede il video dietro la grafica. A 0 resta solo l'audio.";
     sync("#fillerVis", fl.visibility ?? 45); $("#fillerVisTxt").textContent = (fl.visibility ?? 45) ? (fl.visibility ?? 45) + "%" : "spento";
     renderFiller();
     $("#resetArea").innerHTML = confirmReset
@@ -455,7 +466,7 @@
   // copia temporanea solo per la serata in corso: scade da sola dopo 12 ore
   const TTL = 12 * 3600 * 1000;
   const loadLib = () => store.get("karaoke-gallery", []).filter((p) => Date.now() - (p.at || 0) < TTL);
-  function clearLocalBanner() { store.del("karaoke-gallery"); store.del("karaoke-banner"); }
+  function clearLocalBanner() { store.del("karaoke-gallery"); store.del("karaoke-banner"); store.del("karaoke-sfondo"); }
   function saveLocal(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch { toast("Memoria del browser piena: cancella qualche foto"); return false; } }
   const bannerCfg = () => S.settings.banner || { text: "Stasera alla console", circles: ["dj", "mic"] };
   function setBanner(patch) {
@@ -467,6 +478,9 @@
     const have = new Set((S.gallery || []).map((g) => g.id));
     const lib = loadLib();
     lib.filter((p) => !have.has(p.id)).forEach((p) => emit("dj:galleryAdd", p));
+    const bdLocal = store.get("karaoke-sfondo");
+    if (bdLocal && Date.now() - (bdLocal.at || 0) > TTL) store.del("karaoke-sfondo");
+    else if (bdLocal && !S.backdrop) emit("dj:backdrop", { data: bdLocal.data });
     saveLocal("karaoke-gallery", lib); // toglie le foto scadute
     let local = store.get("karaoke-banner");
     if (local && Date.now() - (local.updatedAt || 0) > TTL) { store.del("karaoke-banner"); local = null; }
@@ -707,6 +721,34 @@
   $("#fillerOn").onclick = () => emit("dj:settings", { filler: { enabled: (S.settings.filler || {}).enabled === false } });
   $("#fillerVol").oninput = (e) => { $("#fillerVolTxt").textContent = e.target.value + "%"; };
   $("#fillerVol").onchange = (e) => emit("dj:settings", { filler: { volume: e.target.value } });
+  // immagine di sfondo: ridotta a max 1920 px in JPEG prima dell'invio
+  function shrinkImage(file, max = 1920) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file), img = new Image();
+      img.onload = () => {
+        const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement("canvas"); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+        const g = c.getContext("2d"); g.fillStyle = "#000"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url); resolve(c.toDataURL("image/jpeg", 0.85));
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("immagine")); };
+      img.src = url;
+    });
+  }
+  $("#bdFile").onchange = async (e) => {
+    const f = e.target.files[0]; e.target.value = "";
+    if (!f) return;
+    try {
+      toast("Carico l'immagine…");
+      const data = await shrinkImage(f);
+      emit("dj:backdrop", { data }, (r) => {
+        if (r && r.error) return toast(r.error);
+        saveLocal("karaoke-sfondo", { data, at: Date.now() });
+        toast("Immagine di sfondo caricata");
+      });
+    } catch { toast("Non riesco a leggere questa immagine."); }
+  };
+  $("#bdClear").onclick = () => { store.del("karaoke-sfondo"); emit("dj:backdropClear"); };
   $("#fillerVis").oninput = (e) => { $("#fillerVisTxt").textContent = +e.target.value ? e.target.value + "%" : "spento"; };
   $("#fillerVis").onchange = (e) => emit("dj:settings", { filler: { visibility: e.target.value } });
   $("#fillerSkip").onclick = () => emit("dj:filler", { cmd: "skip" });

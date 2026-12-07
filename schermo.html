@@ -14,7 +14,17 @@
   html,body{height:100%;overflow:hidden;background:#000}
   #stage{position:fixed;inset:0;background:#000}
   #player,#player iframe,#bgplayer,#bgplayer iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
-  #bgwrap{position:absolute;inset:0}
+  #bgwrap{position:absolute;inset:0;transition:opacity .6s}
+  #bgwrap.off{opacity:0;pointer-events:none}
+  /* immagine di sfondo caricata dalla regia: sostituisce il video della musica d'attesa */
+  /* l'immagine si vede intera; ai lati, se avanza spazio, una sua copia sfocata */
+  #backdrop{position:absolute;inset:0;background:#000;opacity:0;transition:opacity .8s;overflow:hidden}
+  #backdrop::before{content:"";position:absolute;inset:-40px;background:var(--bd) center/cover no-repeat;filter:blur(28px) brightness(.55)}
+  #backdrop::after{content:"";position:absolute;inset:0;background:var(--bd) center/contain no-repeat}
+  #backdrop.on{opacity:1}
+  /* con l'immagine: fascia scura a sinistra per leggere bene i testi */
+  .overlay.see-through.img{background:linear-gradient(to right,rgba(11,14,8,.82),rgba(11,14,8,.55) 38%,rgba(11,14,8,0) 62%),linear-gradient(to bottom,rgba(11,14,8,.6),rgba(11,14,8,0) 22%),rgba(11,14,8,var(--dim))}
+  .overlay.img .what{color:var(--fg)}
 
   .overlay{position:absolute;inset:0;display:grid;grid-template-rows:auto 1fr auto;gap:clamp(16px,3vh,40px);padding:clamp(20px,4vw,56px);
     --dim:.94;background:radial-gradient(ellipse at 85% 10%,rgba(138,203,44,.16),transparent 55%),rgba(11,14,8,var(--dim));transition:opacity .45s,background-color .8s}
@@ -176,6 +186,7 @@
 
 <div id="stage">
   <div id="bgwrap"><div id="bgplayer"></div></div>
+  <div id="backdrop" aria-hidden="true"></div>
   <div id="player"></div>
   <div class="live live-singer hide" id="liveSinger" aria-live="polite"></div>
   <div class="live live-qr hide" id="liveQr"><img src="/qr.svg" alt="QR code per prenotare"><div><b>Vuoi cantare?</b><b>Inquadra e prenota</b><span id="liveQrSub">Canta con Lopee J!</span></div></div>
@@ -308,13 +319,22 @@
     }
   }
   // mentre suona la musica d'attesa il suo video si vede in trasparenza
+  // se la regia ha caricato un'immagine, al posto del video si vede l'immagine (la musica continua)
   function showFillerVideo() {
     const vis = Math.max(0, Math.min(90, fillerCfg().visibility ?? 45));
-    const on = bgPlaying && vis > 0 && !(ytState === "playing" || ytState === "buffering");
+    const songOn = ytState === "playing" || ytState === "buffering";
+    const img = S && S.backdrop;
+    const bd = $("#backdrop");
+    if (img && bd.dataset.url !== img) { bd.dataset.url = img; bd.style.setProperty("--bd", `url('${img}')`); }
+    const onImg = !!img && vis > 0 && !songOn;
+    const on = onImg || (!img && bgPlaying && vis > 0 && !songOn);
+    $("#bgwrap").classList.toggle("off", !!img);
+    bd.classList.toggle("on", onImg);
     $("#player").classList.toggle("behind", on);
     const ov = $("#overlay");
     ov.classList.toggle("see-through", on);
-    ov.style.setProperty("--dim", on ? (1 - vis / 100).toFixed(2) : ".94");
+    ov.classList.toggle("img", onImg);
+    ov.style.setProperty("--dim", on ? ((1 - vis / 100) * (onImg ? 0.5 : 1)).toFixed(2) : ".94");
   }
   function fillerCommand(c) {
     if (!bgReady) return;
@@ -396,6 +416,7 @@
     : `<div class="pic" aria-hidden="true">${esc(initials(item.singer))}</div>`;
 
   function render() {
+    try { showFillerVideo(); } catch {}
     if (!S) return;
     $("#nightName").innerHTML = brandHTML(S.settings.name);
     const cur = S.current, next = S.next || [];

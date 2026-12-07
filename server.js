@@ -54,12 +54,13 @@ function parseFiller(raw) {
 let state = { settings: { ...DEFAULT_SETTINGS }, queue: [], gallery: [] };
 try {
   const saved = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
-  state = { settings: { ...DEFAULT_SETTINGS, ...saved.settings, filler: { ...DEFAULT_FILLER, ...(saved.settings?.filler || {}) }, banner: { ...DEFAULT_BANNER, ...(saved.settings?.banner || {}) } }, queue: saved.queue || [], gallery: saved.gallery || [] };
+  state = { settings: { ...DEFAULT_SETTINGS, ...saved.settings, filler: { ...DEFAULT_FILLER, ...(saved.settings?.filler || {}) }, banner: { ...DEFAULT_BANNER, ...(saved.settings?.banner || {}) } }, queue: saved.queue || [], gallery: saved.gallery || [], backdrop: saved.backdrop || null };
   if (state.settings.name === "Karaoke Night") state.settings.name = DEFAULT_SETTINGS.name;
   state.queue.forEach((q) => { if (q.search?.state === "searching") q.search = { state: "idle" }; });
 } catch {}
 
 state.gallery = (state.gallery || []).filter((g) => fs.existsSync(path.join(DATA_DIR, "banner", g.id + ".jpg")));
+if (state.backdrop && !fs.existsSync(path.join(DATA_DIR, "sfondo", state.backdrop.id + ".jpg"))) state.backdrop = null;
 let player = { videoId: null, state: "idle", time: 0, duration: 0, filler: { playing: false, title: "" } };
 let quota = { day: today(), searches: 0 };
 function today() { return new Date().toISOString().slice(0, 10); }
@@ -199,6 +200,19 @@ app.get("/banner/:id.jpg", (req, res) => {
   if (!/^[a-f0-9]{12}$/.test(req.params.id) || !fs.existsSync(p)) return res.sendStatus(404);
   res.set("Cache-Control", "public, max-age=86400").type("image/jpeg").sendFile(p);
 });
+// immagine di sfondo dello schermo durante la musica d'attesa (vale solo per la serata in corso)
+const BACKDROP_DIR = path.join(DATA_DIR, "sfondo");
+const backdropPath = (id) => path.join(BACKDROP_DIR, String(id).replace(/[^a-f0-9]/g, "") + ".jpg");
+const backdropUrl = () => (state.backdrop ? `/sfondo/${state.backdrop.id}.jpg` : null);
+function clearBackdrop() {
+  state.backdrop = null;
+  try { fs.rmSync(BACKDROP_DIR, { recursive: true, force: true }); } catch {}
+}
+app.get("/sfondo/:id.jpg", (req, res) => {
+  const p = backdropPath(req.params.id);
+  if (!/^[a-f0-9]{12}$/.test(req.params.id) || !fs.existsSync(p)) return res.sendStatus(404);
+  res.set("Cache-Control", "public, max-age=86400").type("image/jpeg").sendFile(p);
+});
 app.get("/selfie/:id", (req, res) => {
   if (req.query.t !== SELFIE_TOKEN) return res.sendStatus(404);
   const p = selfiePath(req.params.id);
@@ -286,6 +300,7 @@ function djView() {
     screens: io.sockets.adapter.rooms.get("screen")?.size || 0,
     youtube: { enabled: !!YT_KEY, searchesToday: quota.day === today() ? quota.searches : 0 },
     gallery: state.gallery.map((g) => ({ id: g.id, name: g.name, url: `/banner/${g.id}.jpg` })),
+    backdrop: backdropUrl(),
     maxCircles: MAX_CIRCLES, maxGallery: MAX_GALLERY, demo: demoOn
   };
 }
@@ -309,6 +324,7 @@ function screenView() {
     current: cur ? { ...withPic(cur), videoId: cur.videoId || null, startedAt: cur.startedAt || 0, voteOpen: voteOpen(cur), votes: voteCount(cur) } : null,
     ranking: state.settings.showRanking ? ranking(5) : [],
     banner: bannerView(),
+    backdrop: backdropUrl(),
     next: waiting().slice(0, 5).map(withPic)
   };
 }
@@ -510,6 +526,18 @@ io.on("connection", (socket) => {
     cur.updatedAt = Math.max(Date.now(), +b?.updatedAt || 0);
     broadcast();
   });
+  socket.on("dj:backdrop", (p, ack = () => {}) => {
+    if (typeof ack !== "function") ack = () => {};
+    const m = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(String(p?.data || ""));
+    const buf = m ? Buffer.from(m[1], "base64") : null;
+    if (!buf || buf.length < 500 || buf.length > 2.5 * 1024 * 1024) return ack({ error: "Immagine non valida o troppo grande." });
+    const id = crypto.randomBytes(6).toString("hex");
+    try { clearBackdrop(); fs.mkdirSync(BACKDROP_DIR, { recursive: true }); fs.writeFileSync(backdropPath(id), buf); }
+    catch { return ack({ error: "Non riesco a salvare l'immagine sul server." }); }
+    state.backdrop = { id };
+    broadcast(); ack({ ok: true });
+  });
+  socket.on("dj:backdropClear", () => { clearBackdrop(); broadcast(); });
   socket.on("dj:bannerReset", () => { state.settings.banner = { ...DEFAULT_BANNER, circles: [...DEFAULT_BANNER.circles], updatedAt: Date.now() }; broadcast(); });
   socket.on("dj:move", ({ id, dir }) => {
     const w = waiting(); const i = w.findIndex((q) => q.id === id); const j = i + (dir < 0 ? -1 : 1);
@@ -596,7 +624,7 @@ io.on("connection", (socket) => {
     demoOn = false;
     state.queue = [];
     try { fs.rmSync(SELFIE_DIR, { recursive: true, force: true }); } catch {}
-    clearGallery();
+    clearGallery(); clearBackdrop();
     state.settings.banner = { ...DEFAULT_BANNER, circles: [...DEFAULT_BANNER.circles], updatedAt: Date.now() };
     broadcast(); cueCurrent();
   });
